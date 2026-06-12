@@ -1,0 +1,8 @@
+pyqt6
+mss
+pillow
+pytesseract
+requests
+winotify
+ddgs
+pypdf

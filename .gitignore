@@ -1,0 +1,29 @@
+# Entornos virtuales
+.venv/
+venv/
+
+# Bytecode de Python
+__pycache__/
+*.pyc
+*.pyo
+
+# Logs
+logs/
+*.log
+
+# IDEs
+.idea/
+.vscode/
+
+# Builds / empaquetado
+dist/
+build/
+*.egg-info/
+
+# Material de teoría local (PDFs de la asignatura, no se publican)
+theory_pdfs/
+*.pdf
+
+# Sistema
+.DS_Store
+Thumbs.db
