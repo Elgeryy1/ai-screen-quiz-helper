@@ -14,6 +14,14 @@ cada *X* segundos, lee el texto con **OCR local (Tesseract)** y lo envía a una
 Todo se ejecuta **en local**: la única conexión de red es la llamada a Ollama
 en `localhost`. No se usan APIs de pago ni servicios externos.
 
+## Vista previa
+
+<p align="center"><img src="docs/assets/preview.svg" width="640" alt="AI Screen Quiz Helper — vista previa de la interfaz"/></p>
+
+> Vista ilustrativa: la app lee el cuestionario en pantalla con OCR, lo clasifica
+> con un LLM local y muestra la letra correcta en un *badge* flotante (o una
+> notificación de Windows para preguntas abiertas).
+
 ---
 
 ## ⚠️ Aviso de uso
