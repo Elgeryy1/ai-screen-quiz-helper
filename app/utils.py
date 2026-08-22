@@ -317,6 +317,30 @@ def looks_like_test(text: str) -> bool:
     return len(letters) >= 2
 
 
+# Verbos con los que suele empezar un enunciado sin signo de interrogación
+# (castellano y catalán): "Explica el teorema...", "Defineix el concepte...".
+_PROMPT_VERB_RE = re.compile(
+    r"(?im)^\s*(explica|describe|descriu|define|defineix|enumera|razona|raona|"
+    r"justifica|comenta|indica|se[ñn]ala|calcula|resuelve|resol|demuestra|"
+    r"demostra|compara|analiza|analitza|redacta|desarrolla|desenvolupa|cita|"
+    r"menciona|argumenta)\b"
+)
+
+
+def looks_like_question(text: str) -> bool:
+    """¿Hay algo que parezca un enunciado en pantalla?
+
+    Sirve de filtro previo: si no hay ni opciones de test ni señal de pregunta,
+    no merece la pena molestar a la IA. Los modelos pequeños tienden a
+    "encontrar" preguntas donde solo hay una bandeja de correo o un escritorio.
+    """
+    if not text:
+        return False
+    if "?" in text or "¿" in text:
+        return True
+    return bool(_PROMPT_VERB_RE.search(text))
+
+
 def normalize_question(text: str) -> str:
     """Normaliza el texto de una pregunta para identificarla de forma estable."""
     return clean_text(text).lower()

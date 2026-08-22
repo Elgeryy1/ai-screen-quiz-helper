@@ -502,6 +502,21 @@ class MainWindow(QMainWindow):
         tess_layout.addWidget(self.tesseract_input, 1)
         tess_layout.addWidget(browse)
         form.addRow("Ruta de tesseract.exe", tess_row)
+
+        self.tessdata_input = QLineEdit()
+        self.tessdata_input.setPlaceholderText("(la de la instalación de Tesseract)")
+        self.tessdata_input.setToolTip(
+            "Carpeta con ficheros .traineddata. Úsala para añadir idiomas "
+            "(por ejemplo 'spa') sin permisos de administrador."
+        )
+        browse_data = QPushButton("Examinar…")
+        browse_data.clicked.connect(self._browse_tessdata)
+        data_row = QWidget()
+        data_layout = QHBoxLayout(data_row)
+        data_layout.setContentsMargins(0, 0, 0, 0)
+        data_layout.addWidget(self.tessdata_input, 1)
+        data_layout.addWidget(browse_data)
+        form.addRow("Carpeta de idiomas", data_row)
         return card
 
     def _build_analysis_settings(self) -> QWidget:
@@ -752,6 +767,7 @@ class MainWindow(QMainWindow):
         self.upscale_input.setValue(cfg.ocr.upscale)
         self.grayscale_check.setChecked(cfg.ocr.grayscale)
         self.tesseract_input.setText(cfg.ocr.tesseract_cmd)
+        self.tessdata_input.setText(cfg.ocr.tessdata_dir)
 
         self.interval_input.setValue(cfg.analysis.interval_seconds)
         self.test_interval_input.setValue(cfg.analysis.test_interval_seconds)
@@ -789,6 +805,7 @@ class MainWindow(QMainWindow):
         cfg.ocr.upscale = float(self.upscale_input.value())
         cfg.ocr.grayscale = self.grayscale_check.isChecked()
         cfg.ocr.tesseract_cmd = self.tesseract_input.text().strip()
+        cfg.ocr.tessdata_dir = self.tessdata_input.text().strip()
 
         cfg.analysis.interval_seconds = float(self.interval_input.value())
         cfg.analysis.test_interval_seconds = float(self.test_interval_input.value())
@@ -884,7 +901,6 @@ class MainWindow(QMainWindow):
         self.worker.moveToThread(self.thread)
 
         self.thread.started.connect(self.worker.run)
-        self.worker.log_message.connect(self.append_log)
         self.worker.status_changed.connect(self.set_status)
         self.worker.result_ready.connect(self.on_result)
         self.worker.show_answer.connect(self.on_show_answer)
@@ -1028,13 +1044,19 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------------ Registro
 
     def append_log(self, message: str) -> None:
-        """Añade una línea al registro de la interfaz."""
-        self.log_view.appendPlainText(message)
-        self.log_view.moveCursor(QTextCursor.MoveOperation.End)
+        """Registra un mensaje: fichero, consola y vista de la interfaz.
+
+        Pasa por ``logging`` a propósito, para que exista un único camino y la
+        vista no muestre la misma línea dos veces.
+        """
+        log.info(message)
 
     def _on_log_record(self, message: str, level: int) -> None:
-        if level >= self._log_min_level:
-            self.append_log(message)
+        """Único punto que escribe en la vista de registro."""
+        if level < self._log_min_level:
+            return
+        self.log_view.appendPlainText(message)
+        self.log_view.moveCursor(QTextCursor.MoveOperation.End)
 
     def _on_log_level_changed(self, name: str) -> None:
         self._log_min_level = getattr(logging, name, logging.INFO)
@@ -1169,6 +1191,13 @@ class MainWindow(QMainWindow):
         if item is not None:
             QGuiApplication.clipboard().setText(item.text())
             self.append_log("Respuesta del historial copiada al portapapeles.")
+
+    def _browse_tessdata(self) -> None:
+        folder = QFileDialog.getExistingDirectory(
+            self, "Selecciona la carpeta con los ficheros .traineddata"
+        )
+        if folder:
+            self.tessdata_input.setText(folder)
 
     def _browse_tesseract(self) -> None:
         path, _ = QFileDialog.getOpenFileName(

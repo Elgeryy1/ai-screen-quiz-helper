@@ -68,6 +68,7 @@ class OcrEngine:
     def __init__(self, settings: OcrSettings | None = None) -> None:
         self.settings = settings or OcrSettings()
         self._resolved_lang: str | None = None
+        self._tessdata_applied = False
         self._lang_checked_for = ""
         self.configure()
 
@@ -80,6 +81,7 @@ class OcrEngine:
         path = locate_tesseract(self.settings.tesseract_cmd)
         if path:
             pytesseract.pytesseract.tesseract_cmd = path
+        self._apply_tessdata_dir()
         if self._lang_checked_for != self.settings.languages:
             self._resolved_lang = None
             self._lang_checked_for = ""
@@ -87,6 +89,26 @@ class OcrEngine:
     @property
     def tesseract_path(self) -> str | None:
         return locate_tesseract(self.settings.tesseract_cmd)
+
+    def _apply_tessdata_dir(self) -> None:
+        """Publica la carpeta de idiomas propia en ``TESSDATA_PREFIX``.
+
+        Permite añadir idiomas (p. ej. ``spa``) sin permisos de administrador
+        sobre la instalación de Tesseract. Se usa la variable de entorno y no
+        ``--tessdata-dir`` porque pytesseract parte el ``config`` por espacios
+        y una ruta entrecomillada llegaría con las comillas incluidas.
+
+        Ojo: al fijarla, Tesseract deja de mirar su carpeta por defecto, así
+        que esa carpeta debe contener todos los idiomas que se usen.
+        """
+        folder = (self.settings.tessdata_dir or "").strip()
+        if folder and os.path.isdir(folder):
+            os.environ["TESSDATA_PREFIX"] = folder
+        elif self._tessdata_applied:
+            # Se ha quitado la carpeta personalizada: volver al comportamiento
+            # por defecto de Tesseract.
+            os.environ.pop("TESSDATA_PREFIX", None)
+        self._tessdata_applied = bool(folder and os.path.isdir(folder))
 
     # -- Diagnóstico --------------------------------------------------------
 

@@ -6,6 +6,17 @@ devolver markdown ni prosa alrededor. Si el servidor es antiguo y no soporta
 esquemas, se reintenta con ``format: "json"`` y, en último término, se parsea
 el texto a mano.
 
+**El tipo de pregunta lo decide el código, no el modelo.** Detectar si en
+pantalla hay opciones ``A) B) C)`` es un problema de patrones que Python
+resuelve de forma determinista; los modelos pequeños, en cambio, tienden a
+contestar "TEST" a todo. Por eso hay dos modos con esquemas distintos:
+
+* modo test → el modelo solo elige la letra correcta;
+* modo abierto → el modelo solo decide entre responder o decir que no hay
+  pregunta.
+
+Así una clasificación errónea deja de ser posible por construcción.
+
 Gestiona los errores típicos con mensajes accionables: Ollama apagado, modelo
 no descargado, timeout y JSON inválido.
 """
@@ -18,41 +29,66 @@ from typing import Any
 import requests
 
 from .config import OllamaSettings
-from .models import AnalysisResult
+from .models import AnalysisResult, QuestionKind
 from .utils import extract_json, get_logger, truncate_text
 
 log = get_logger("ollama")
 
-# Esquema que debe cumplir la respuesta del modelo.
-RESPONSE_SCHEMA: dict[str, Any] = {
-    "type": "object",
-    "properties": {
-        "tipo": {"type": "string", "enum": ["TEST", "ABIERTA", "NADA"]},
-        "respuesta": {"type": "string"},
-        "confianza": {"type": "number", "minimum": 0, "maximum": 1},
-        "explicacion": {"type": "string"},
-    },
-    "required": ["tipo", "respuesta", "confianza"],
-}
+def _schema(tipos: list[str], respuesta: dict[str, Any]) -> dict[str, Any]:
+    """Esquema JSON de la respuesta, con el tipo restringido a ``tipos``."""
+    return {
+        "type": "object",
+        "properties": {
+            "tipo": {"type": "string", "enum": tipos},
+            "respuesta": respuesta,
+            "confianza": {"type": "number", "minimum": 0, "maximum": 1},
+            "explicacion": {"type": "string"},
+        },
+        "required": ["tipo", "respuesta", "confianza"],
+    }
 
-SYSTEM_PROMPT = """Eres un asistente que analiza texto extraído por OCR de una \
-pantalla y responde SIEMPRE con un único objeto JSON que cumpla el esquema dado.
 
-Clasificación:
-- "TEST": hay una pregunta con opciones (A/B/C/D, 1/2/3...). En "respuesta" pon \
-SOLO la letra de la opción correcta.
-- "ABIERTA": hay una pregunta para desarrollar. En "respuesta" pon la RESPUESTA \
-REAL, concreta y breve (lo que se escribiría), nunca una descripción de la pantalla.
-- "NADA": no hay ninguna pregunta clara, o todas las preguntas ya están respondidas.
+# Modo test: el tipo está fijado y la respuesta solo puede ser una letra.
+TEST_SCHEMA = _schema(
+    ["TEST"], {"type": "string", "pattern": "^[A-Ha-h]$", "maxLength": 1}
+)
+# Modo abierto: el modelo solo elige entre responder o decir que no hay pregunta.
+OPEN_SCHEMA = _schema(["ABIERTA", "NADA"], {"type": "string"})
 
-Reglas:
-- Nunca metacomentes ("el texto contiene...", "se ve una pregunta sobre..."). \
-Responde el contenido, no lo que ves.
+_COMMON_RULES = """
+- Nunca metacomentes ("el texto contiene...", "se ve una pregunta sobre..."): \
+responde el contenido, no lo que ves.
 - Si se te da CONTEXTO (apuntes o búsqueda web), básate en él para dar datos exactos.
-- Si no sabes la respuesta, da tu mejor intento breve y BAJA la confianza.
-- No inventes datos si el texto es ilegible: usa "NADA" con confianza baja.
-- "confianza" es un número entre 0 y 1 y debe reflejar tu certeza real.
-- "explicacion" es una frase muy breve (máx. 15 palabras)."""
+- "confianza" es un número entre 0 y 1 y debe reflejar tu certeza real: si dudas, bájala.
+- "explicacion" es una frase muy breve (máximo 15 palabras)."""
+
+TEST_SYSTEM_PROMPT = (
+    """Eres un asistente que resuelve preguntas tipo test a partir de texto \
+extraído por OCR de una pantalla. Ya se ha comprobado que hay opciones, así que \
+tu único trabajo es elegir la correcta.
+
+- "tipo" siempre vale "TEST".
+- "respuesta" es SOLO la letra de la opción correcta (A, B, C, D...), sin \
+paréntesis, sin punto y sin el texto de la opción.
+- Si el texto está tan mal leído que no puedes decidir, elige la opción más \
+probable y pon una confianza baja."""
+    + _COMMON_RULES
+)
+
+OPEN_SYSTEM_PROMPT = (
+    """Eres un asistente que responde preguntas a partir de texto extraído por \
+OCR de una pantalla. Ya se ha comprobado que NO hay opciones tipo test.
+
+Decide entre dos casos:
+- "ABIERTA": hay una pregunta pendiente de responder. En "respuesta" escribe la \
+RESPUESTA REAL, concreta y breve, tal cual se escribiría en el examen.
+- "NADA": no hay ninguna pregunta (es una web, un escritorio, un menú, un \
+documento cualquiera) o todas las preguntas ya tienen respuesta escrita debajo.
+
+Ante la duda entre las dos, elige "NADA": es preferible callar a interrumpir \
+con una respuesta a algo que no era una pregunta."""
+    + _COMMON_RULES
+)
 
 USER_TEMPLATE = """{focus}{context}Texto OCR de la pantalla:
 \"\"\"
@@ -158,8 +194,13 @@ class OllamaClient:
         ocr_text: str,
         context: str | None = None,
         focus_question: str | None = None,
+        is_test: bool = False,
     ) -> AnalysisResult:
         """Envía el texto OCR al modelo y devuelve el resultado normalizado.
+
+        ``is_test`` lo decide quien llama (mirando si hay opciones en pantalla)
+        y selecciona el modo: en modo test el esquema solo admite una letra; en
+        modo abierto, responder o declarar que no hay pregunta.
 
         ``context`` inyecta apuntes o resultados de búsqueda web.
         ``focus_question``, si se indica, obliga a responder solo esa pregunta
@@ -170,7 +211,7 @@ class OllamaClient:
         """
         prompt = self._build_prompt(ocr_text, context, focus_question)
         started = time.perf_counter()
-        raw = self._chat(prompt)
+        raw = self._chat(prompt, is_test=is_test)
         elapsed = int((time.perf_counter() - started) * 1000)
 
         data = extract_json(raw)
@@ -183,6 +224,22 @@ class OllamaClient:
         result.model = self.model
         result.latency_ms = elapsed
         result.used_context = bool(context)
+        return self._enforce_mode(result, is_test)
+
+    @staticmethod
+    def _enforce_mode(result: AnalysisResult, is_test: bool) -> AnalysisResult:
+        """Ajusta el tipo al modo pedido.
+
+        Con esquema JSON el modelo ya no puede salirse, pero en el modo de
+        respaldo (``format: "json"``) sí; el tipo lo decidió el código, así que
+        aquí manda el código.
+        """
+        if is_test:
+            if result.answer:
+                result.kind = QuestionKind.TEST
+            return result
+        if result.kind is QuestionKind.TEST:
+            result.kind = QuestionKind.OPEN if result.answer else QuestionKind.NONE
         return result
 
     # -- Internos -----------------------------------------------------------
@@ -210,11 +267,12 @@ class OllamaClient:
             ocr_text=truncate_text(ocr_text),
         )
 
-    def _payload(self, prompt: str, fmt: Any) -> dict[str, Any]:
+    def _payload(self, prompt: str, fmt: Any, is_test: bool) -> dict[str, Any]:
+        system = TEST_SYSTEM_PROMPT if is_test else OPEN_SYSTEM_PROMPT
         return {
             "model": self.model,
             "messages": [
-                {"role": "system", "content": SYSTEM_PROMPT},
+                {"role": "system", "content": system},
                 {"role": "user", "content": prompt},
             ],
             "stream": False,
@@ -226,18 +284,19 @@ class OllamaClient:
             },
         }
 
-    def _chat(self, prompt: str) -> str:
+    def _chat(self, prompt: str, is_test: bool = False) -> str:
         """Llama a ``/api/chat`` y devuelve el contenido textual de la respuesta."""
         use_schema = self.settings.use_json_schema and self._schema_supported
-        fmt: Any = RESPONSE_SCHEMA if use_schema else "json"
+        schema = TEST_SCHEMA if is_test else OPEN_SCHEMA
+        fmt: Any = schema if use_schema else "json"
 
-        resp = self._post(self._payload(prompt, fmt))
+        resp = self._post(self._payload(prompt, fmt, is_test))
 
         # Servidores antiguos rechazan un esquema en 'format': reintenta simple.
         if resp.status_code == 400 and use_schema:
             log.info("El servidor no acepta esquemas JSON; usando format='json'.")
             self._schema_supported = False
-            resp = self._post(self._payload(prompt, "json"))
+            resp = self._post(self._payload(prompt, "json", is_test))
 
         self._raise_for_status(resp)
 

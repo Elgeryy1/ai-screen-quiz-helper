@@ -60,7 +60,7 @@ class FakeOllama:
         self.last_context = None
         self.last_focus = None
 
-    def analyze(self, ocr_text, context=None, focus_question=None):
+    def analyze(self, ocr_text, context=None, focus_question=None, is_test=False):
         self.calls += 1
         self.last_context = context
         self.last_focus = focus_question
@@ -188,3 +188,46 @@ def test_la_busqueda_web_no_se_usa_en_tests():
     worker._web = ExplodingSearcher()
     worker._run_cycle()
     assert worker._ollama.last_context is None
+
+
+def test_el_tipo_lo_decide_el_codigo_no_el_modelo():
+    """Con opciones en pantalla se pide modo test; sin ellas, modo abierto."""
+    worker = build_worker()
+
+    modos = []
+    original = worker._ollama.analyze
+
+    def espia(ocr_text, context=None, focus_question=None, is_test=False):
+        modos.append(is_test)
+        return original(ocr_text, context, focus_question)
+
+    worker._ollama.analyze = espia
+    worker._run_cycle()
+    assert modos == [True]
+
+    otro = build_worker(
+        ocr=FakeOcr(OPEN_SCREEN, with_words=False),
+        result=AnalysisResult(QuestionKind.OPEN, "Un protocolo", 0.8),
+    )
+    modos2 = []
+    original2 = otro._ollama.analyze
+
+    def espia2(ocr_text, context=None, focus_question=None, is_test=False):
+        modos2.append(is_test)
+        return original2(ocr_text, context, focus_question)
+
+    otro._ollama.analyze = espia2
+    otro._run_cycle()
+    assert modos2 == [False]
+
+
+def test_una_pantalla_sin_pregunta_no_llega_a_la_ia():
+    """Una bandeja de correo no es una pregunta: nos ahorramos la consulta."""
+    pantalla = "Bandeja de entrada. De: Ana. Asunto: reunion. Recibidos 12 mensajes."
+    worker = build_worker(ocr=FakeOcr(pantalla, with_words=False))
+    resultados = collect(worker.result_ready)
+
+    worker._run_cycle()
+
+    assert worker._ollama.calls == 0
+    assert resultados[0].kind is QuestionKind.NONE

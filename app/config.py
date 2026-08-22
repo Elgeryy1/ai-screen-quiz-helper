@@ -77,6 +77,9 @@ class OcrSettings:
     grayscale: bool = True
     upscale: float = 1.0
     tesseract_cmd: str = ""
+    # Carpeta alternativa de ficheros .traineddata. Útil para añadir idiomas
+    # sin permisos de administrador sobre la instalación de Tesseract.
+    tessdata_dir: str = ""
 
 
 @dataclass

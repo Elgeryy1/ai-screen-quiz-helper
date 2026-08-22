@@ -4,7 +4,7 @@ Todas las novedades relevantes del proyecto. El formato sigue
 [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/) y el versionado es
 [SemVer](https://semver.org/lang/es/).
 
-## [2.0.0] — 2026-08-21
+## [2.0.0] — 2026-08-22
 
 Reescritura completa: arquitectura, interfaz y fiabilidad.
 
@@ -22,6 +22,16 @@ Reescritura completa: arquitectura, interfaz y fiabilidad.
 - **Structured outputs de Ollama**: se envía el esquema JSON exacto en
   `format`, con degradación automática a `format: "json"` en servidores
   antiguos.
+- **El tipo de pregunta lo decide el código, no el modelo.** Detectar si hay
+  opciones `A) B) C)` en pantalla es determinista; los modelos pequeños, en
+  cambio, contestan "TEST" a casi todo. Hay dos modos con esquemas distintos:
+  en modo test el modelo solo puede devolver una letra; en modo abierto, solo
+  puede responder o declarar que no hay pregunta.
+- **Filtro previo de enunciado**: si en pantalla no hay ni opciones ni señal de
+  pregunta (un `?` o un verbo tipo "Explica…"), no se consulta a la IA. Menos
+  latencia y se acabaron las respuestas inventadas sobre una bandeja de correo.
+- **Carpeta de idiomas propia para Tesseract** (`ocr.tessdata_dir`): permite
+  añadir idiomas sin permisos de administrador sobre `C:\Program Files`.
 - **Selección de monitor y región de captura**.
 - **Preprocesado de OCR** configurable (escala de grises, reescalado, `psm`,
   confianza mínima por palabra) y detección/selección de la ruta de Tesseract.
@@ -31,7 +41,7 @@ Reescritura completa: arquitectura, interfaz y fiabilidad.
   del texto, reindexado de apuntes y resumen del entorno.
 - **Estadísticas de sesión**: ciclos, pasadas de OCR, consultas a la IA,
   respuestas y latencia media.
-- **Suite de tests** (83 casos con pytest) y **CI en GitHub Actions** con ruff.
+- **Suite de tests** (97 casos con pytest) y **CI en GitHub Actions** con ruff.
 - `pyproject.toml`, `requirements-dev.txt`, `.editorconfig`, `run.ps1`.
 - Argumentos de línea de comandos: `--config`, `--reset-config`, `--log-level`.
 

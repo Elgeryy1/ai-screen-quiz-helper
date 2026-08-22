@@ -40,7 +40,7 @@ def test_analyze_devuelve_resultado_normalizado(client, monkeypatch):
     monkeypatch.setattr(
         client, "_post", lambda payload: FakeResponse(200, _chat_payload(body))
     )
-    result = client.analyze("¿Capital?\nA) Madrid\nB) París\nC) Roma")
+    result = client.analyze("¿Capital?\nA) Madrid\nB) París\nC) Roma", is_test=True)
     assert result.kind is QuestionKind.TEST
     assert result.answer == "C"
     assert result.model == "test-model:1b"
@@ -126,3 +126,72 @@ def test_prompt_incluye_contexto_y_foco(client):
     assert "APUNTES: bla" in prompt
     assert "¿Qué es HTTP?" in prompt
     assert "texto ocr" in prompt
+
+
+# ------------------------------------------- el tipo lo decide el código
+
+
+def test_modo_test_usa_esquema_de_letra_y_fija_el_tipo(client, monkeypatch):
+    """En modo test el esquema solo admite una letra y el tipo es TEST."""
+    enviados = []
+
+    def fake_post(payload):
+        enviados.append(payload)
+        body = json.dumps({"tipo": "TEST", "respuesta": "C", "confianza": 0.8})
+        return FakeResponse(200, _chat_payload(body))
+
+    monkeypatch.setattr(client, "_post", fake_post)
+    result = client.analyze("A) x\nB) y\nC) z", is_test=True)
+
+    schema = enviados[0]["format"]
+    assert schema["properties"]["tipo"]["enum"] == ["TEST"]
+    assert schema["properties"]["respuesta"]["maxLength"] == 1
+    assert result.kind is QuestionKind.TEST
+
+
+def test_modo_abierto_no_ofrece_test_como_opcion(client, monkeypatch):
+    enviados = []
+
+    def fake_post(payload):
+        enviados.append(payload)
+        body = json.dumps({"tipo": "NADA", "respuesta": "", "confianza": 0.2})
+        return FakeResponse(200, _chat_payload(body))
+
+    monkeypatch.setattr(client, "_post", fake_post)
+    result = client.analyze("Un escritorio cualquiera", is_test=False)
+
+    assert enviados[0]["format"]["properties"]["tipo"]["enum"] == ["ABIERTA", "NADA"]
+    assert result.kind is QuestionKind.NONE
+
+
+def test_un_test_declarado_por_el_modelo_en_modo_abierto_se_corrige(client, monkeypatch):
+    """Sin esquema (servidor antiguo) el modelo puede colar TEST: se corrige."""
+    body = json.dumps({"tipo": "TEST", "respuesta": "Un protocolo", "confianza": 0.7})
+    monkeypatch.setattr(
+        client, "_post", lambda payload: FakeResponse(200, _chat_payload(body))
+    )
+    assert client.analyze("¿Qué es HTTP?", is_test=False).kind is QuestionKind.OPEN
+
+
+def test_test_sin_respuesta_no_se_marca_como_test(client, monkeypatch):
+    body = json.dumps({"tipo": "TEST", "respuesta": "", "confianza": 0.9})
+    monkeypatch.setattr(
+        client, "_post", lambda payload: FakeResponse(200, _chat_payload(body))
+    )
+    assert client.analyze("texto sin opciones", is_test=False).kind is QuestionKind.NONE
+
+
+def test_cada_modo_usa_su_prompt_de_sistema(client, monkeypatch):
+    sistemas = []
+
+    def fake_post(payload):
+        sistemas.append(payload["messages"][0]["content"])
+        body = json.dumps({"tipo": "NADA", "respuesta": "", "confianza": 0.0})
+        return FakeResponse(200, _chat_payload(body))
+
+    monkeypatch.setattr(client, "_post", fake_post)
+    client.analyze("texto", is_test=True)
+    client.analyze("texto", is_test=False)
+
+    assert "tipo test" in sistemas[0]
+    assert "NO hay opciones" in sistemas[1]

@@ -48,7 +48,9 @@ que infrinja normas académicas o de examen. Úsala de forma responsable.
 - Respuestas garantizadas en JSON gracias a los *structured outputs* de Ollama.
 - Selector de monitor, región de captura y preprocesado de OCR configurable.
 - Salto del OCR cuando la pantalla no cambia: menos CPU y menos latencia.
-- 83 tests con pytest y CI en GitHub Actions.
+- El tipo de pregunta lo decide el código, no el modelo: se acabaron los falsos
+  "TEST" (de 0/6 a 8/8 aciertos con `gemma3:4b`).
+- 97 tests con pytest y CI en GitHub Actions.
 
 El detalle completo está en el [CHANGELOG](CHANGELOG.md).
 
@@ -75,6 +77,16 @@ interfaz nunca se congela.
 
 ### Decisiones de diseño
 
+- **El tipo de pregunta lo decide el código, no el modelo.** Detectar si hay
+  opciones `A) B) C)` en pantalla es un problema de patrones que Python
+  resuelve siempre bien; `gemma3:4b`, en cambio, contestaba "TEST" al 100 % de
+  las pantallas de prueba. Ahora hay dos modos con esquemas JSON distintos: en
+  modo test el modelo *solo puede* devolver una letra, y en modo abierto *solo
+  puede* responder o decir que no hay pregunta. La clasificación errónea deja
+  de ser posible por construcción (de 0/6 a 8/8 en el banco de pruebas).
+- **Filtro previo**: si no hay opciones ni señal de enunciado (un `?` o un
+  verbo tipo "Explica…"), ni se consulta al modelo. Ahorra latencia y evita que
+  la IA se invente una pregunta al ver una bandeja de correo.
 - **Esquema JSON en `format`**: en vez de rogarle al modelo que devuelva JSON,
   se le pasa el esquema y Ollama restringe la generación. Si el servidor es
   antiguo, se degrada solo a `format: "json"` y, en el peor caso, se parsea el
@@ -124,6 +136,20 @@ winget install UB-Mannheim.TesseractOCR
 Durante la instalación, **añade el idioma español** para mejorar el OCR. La app
 busca `tesseract.exe` en las rutas habituales; si lo instalaste en otro sitio,
 indícalo en **Ajustes → Ruta de tesseract.exe** o define `TESSERACT_CMD`.
+
+Si ya lo instalaste sin el español (o no tienes permisos de administrador para
+tocar `C:\Program Files`), puedes montarte una carpeta de idiomas propia:
+
+```powershell
+$dir = "$env:APPDATA\ai-screen-quiz-helper\tessdata"
+New-Item -ItemType Directory -Force -Path $dir
+Copy-Item "C:\Program Files\Tesseract-OCR\tessdata\*.traineddata" $dir
+Invoke-WebRequest "https://github.com/tesseract-ocr/tessdata_fast/raw/main/spa.traineddata" -OutFile "$dir\spa.traineddata"
+```
+
+y apuntarla en **Ajustes → Carpeta de idiomas**. Ojo: al usar una carpeta
+propia, Tesseract deja de mirar la suya, así que debe contener todos los
+idiomas que uses (por eso se copian los que ya había).
 
 ### 3) Ollama
 
@@ -203,7 +229,7 @@ Los ajustes se guardan en `%APPDATA%\ai-screen-quiz-helper\config.json`
 | Sección | Ajustes destacados |
 | --- | --- |
 | `ollama` | `model`, `base_url`, `temperature`, `request_timeout`, `keep_alive`, `use_json_schema` |
-| `ocr` | `languages`, `psm`, `min_word_confidence`, `grayscale`, `upscale`, `tesseract_cmd` |
+| `ocr` | `languages`, `psm`, `min_word_confidence`, `grayscale`, `upscale`, `tesseract_cmd`, `tessdata_dir` |
 | `capture` | `monitor_index`, `region` |
 | `analysis` | `interval_seconds`, `test_interval_seconds`, `open_interval_seconds`, `min_confidence`, `use_web_search`, `use_theory`, `skip_unchanged_frames` |
 | `overlay` | `position`, `size`, `duration_ms`, `opacity`, `show_open_answers` |
@@ -236,7 +262,7 @@ ai-screen-quiz-helper/
 │     ├─ main_window.py     # Ventana principal
 │     ├─ theme.py           # Paletas y hoja de estilos
 │     └─ widgets.py         # Card, StatusPill, StatTile...
-└─ tests/                   # 83 tests (pytest)
+└─ tests/                   # 97 tests (pytest)
 ```
 
 ---

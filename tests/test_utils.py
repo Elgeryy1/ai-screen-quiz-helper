@@ -14,6 +14,7 @@ from app.utils import (
     group_lines,
     has_enough_text,
     human_duration,
+    looks_like_question,
     looks_like_test,
     question_preview,
     text_hash,
@@ -181,3 +182,19 @@ def test_find_first_unanswered_question_todas_respondidas():
 
 def test_find_first_unanswered_question_una_sola_pregunta():
     assert find_first_unanswered_question("¿Qué es una API?") is None
+
+
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        ("¿Qué es HTTP?", True),
+        ("Cuando ocurrio la revolucion?", True),
+        ("Explica el teorema de Bayes con tus palabras.", True),
+        ("Defineix el concepte de normalitzacio.", True),
+        ("Bandeja de entrada. De: Ana. Recibidos 12 mensajes.", False),
+        ("Escritorio de Windows. Barra de tareas. Menú de inicio.", False),
+        ("", False),
+    ],
+)
+def test_looks_like_question(text, expected):
+    assert looks_like_question(text) is expected

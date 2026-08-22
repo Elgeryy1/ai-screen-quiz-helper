@@ -32,6 +32,7 @@ from .utils import (
     find_option_line_box,
     get_logger,
     has_enough_text,
+    looks_like_question,
     looks_like_test,
     normalize_question,
     question_preview,
@@ -78,7 +79,8 @@ class AnalysisWorker(QObject):
     """Bucle de análisis que vive en un hilo aparte."""
 
     # Señales hacia la GUI -------------------------------------------------
-    log_message = pyqtSignal(str)
+    # Los mensajes informativos NO viajan por una señal propia: van al logger,
+    # que la ventana ya escucha (así hay un único camino y no se duplican).
     status_changed = pyqtSignal(str)
     result_ready = pyqtSignal(object)        # AnalysisResult
     show_answer = pyqtSignal(str, object)    # letra/texto, Highlight | None
@@ -124,7 +126,7 @@ class AnalysisWorker(QObject):
         return not self._stop_event.is_set()
 
     def _log(self, message: str) -> None:
-        self.log_message.emit(message)
+        """Mensaje informativo: fichero, consola y vista de registro."""
         log.info(message)
 
     # -- Bucle principal ----------------------------------------------------
@@ -221,18 +223,33 @@ class AnalysisWorker(QObject):
         if key in self._processed:
             return self._reuse(self._processed[key])
 
-        # 6) Contexto (apuntes + web) y foco en la primera pregunta sin responder.
-        context = self._build_context(ocr.text)
-        focus = find_first_unanswered_question(ocr.text)
+        # 6) El TIPO lo decidimos aquí: si en pantalla hay opciones "A) B) C)"
+        #    es un test, y punto. Los modelos pequeños fallan mucho en esto.
+        is_test = looks_like_test(ocr.text)
+
+        # 6b) Sin opciones y sin señal de enunciado no hay nada que preguntar:
+        #     nos ahorramos la consulta (y que la IA se invente una pregunta).
+        if not is_test and not looks_like_question(ocr.text):
+            self.result_ready.emit(
+                AnalysisResult.failure("No se ve ninguna pregunta en pantalla.")
+            )
+            self.hide_answer.emit()
+            return cfg.interval_seconds
+
+        # 7) Contexto (apuntes + web) y foco en la primera pregunta sin responder.
+        context = self._build_context(ocr.text, is_test)
+        focus = None if is_test else find_first_unanswered_question(ocr.text)
         if focus:
             self._log("Varias preguntas detectadas: respondiendo la primera libre.")
         if not self._running:
             return cfg.interval_seconds
 
-        # 7) Consulta a la IA local.
+        # 8) Consulta a la IA local.
         self.status_changed.emit("Analizando con la IA…")
         try:
-            result = self._ollama.analyze(ocr.text, context=context, focus_question=focus)
+            result = self._ollama.analyze(
+                ocr.text, context=context, focus_question=focus, is_test=is_test
+            )
             self.stats.ai_calls += 1
             self.stats.ai_latencies.append(result.latency_ms)
         except OllamaError as exc:
@@ -253,7 +270,7 @@ class AnalysisWorker(QObject):
             f"confianza {result.confidence:.2f} · {result.latency_ms} ms"
         )
 
-        # 8) Actuar y registrar.
+        # 9) Actuar y registrar.
         acted = self._handle_result(result, ocr.words, capture)
         if acted:
             entry = HistoryEntry(
@@ -298,11 +315,10 @@ class AnalysisWorker(QObject):
             and self._theory.available
         )
 
-    def _build_context(self, ocr_text: str) -> str | None:
+    def _build_context(self, ocr_text: str, is_test: bool) -> str | None:
         """Construye el contexto para la IA: apuntes + (web si no es test)."""
         parts: list[str] = []
         query = question_preview(ocr_text) or ocr_text[:200]
-        is_test = looks_like_test(ocr_text)
 
         if self._theory_enabled and self._theory is not None:
             try:
