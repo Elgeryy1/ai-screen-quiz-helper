@@ -2,14 +2,18 @@
 .venv/
 venv/
 
-# Bytecode de Python
+# Bytecode y cachés
 __pycache__/
 *.pyc
 *.pyo
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
 
-# Logs
+# Logs y datos locales
 logs/
 *.log
+config.json
 
 # IDEs
 .idea/
@@ -20,9 +24,10 @@ dist/
 build/
 *.egg-info/
 
-# Material de teoría local (PDFs de la asignatura, no se publican)
-theory_pdfs/
-*.pdf
+# Apuntes de la asignatura: el material NO se publica, la carpeta sí.
+theory/*
+!theory/.gitkeep
+!theory/README.md
 
 # Sistema
 .DS_Store

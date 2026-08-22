@@ -1,73 +1,94 @@
-# AI Screen Quiz Helper
+<h1 align="center">AI Screen Quiz Helper</h1>
 
-Demo técnica de **IA local** para Windows. La aplicación captura la pantalla
-cada *X* segundos, lee el texto con **OCR local (Tesseract)** y lo envía a una
-**IA local (Ollama)** para clasificar lo que ve en:
+<p align="center">
+  <em>Demo técnica de IA 100 % local para Windows: captura de pantalla + OCR + LLM local.</em>
+</p>
 
-- **TEST** → detecta la letra correcta (A/B/C/D) y la muestra en un **badge
-  fijo arriba a la derecha** de la pantalla (sin depender de acertar la
-  posición de la opción).
-- **ABIERTA** → muestra una **notificación de Windows** con una respuesta
-  sugerida.
-- **NADA** → oculta el overlay y espera al siguiente ciclo.
-
-Todo se ejecuta **en local**: la única conexión de red es la llamada a Ollama
-en `localhost`. No se usan APIs de pago ni servicios externos.
-
-## Vista previa
+<p align="center">
+  <img src="https://img.shields.io/badge/python-3.11%2B-3776AB?logo=python&logoColor=white" alt="Python 3.11+">
+  <img src="https://img.shields.io/badge/GUI-PyQt6-41CD52?logo=qt&logoColor=white" alt="PyQt6">
+  <img src="https://img.shields.io/badge/LLM-Ollama-000000?logo=ollama&logoColor=white" alt="Ollama">
+  <img src="https://img.shields.io/badge/OCR-Tesseract-4285F4" alt="Tesseract">
+  <img src="https://img.shields.io/badge/license-MIT-blue" alt="MIT">
+</p>
 
 <p align="center"><img src="docs/assets/preview.svg" width="640" alt="AI Screen Quiz Helper — vista previa de la interfaz"/></p>
 
-> Vista ilustrativa: la app lee el cuestionario en pantalla con OCR, lo clasifica
-> con un LLM local y muestra la letra correcta en un *badge* flotante (o una
-> notificación de Windows para preguntas abiertas).
+La aplicación captura la pantalla cada *X* segundos, lee el texto con **OCR
+local (Tesseract)** y se lo pasa a una **IA local (Ollama)** para clasificar lo
+que ve:
+
+| Tipo | Qué hace |
+| --- | --- |
+| **TEST** | Muestra la letra correcta en un badge flotante y, si localiza la opción en pantalla, la **rodea con un recuadro**. |
+| **ABIERTA** | Copia la respuesta al portapapeles y lanza una notificación de Windows. |
+| **NADA** | Oculta el overlay y espera al siguiente ciclo. |
+
+Todo se ejecuta en local: la única conexión de red obligatoria es la llamada a
+Ollama en `localhost`. Sin APIs de pago ni servicios externos (la búsqueda web
+es opcional y se desactiva con una casilla).
 
 ---
 
 ## ⚠️ Aviso de uso
 
 Esta aplicación es una **demo educativa** pensada para **cuestionarios propios
-o controlados** (por ejemplo, para aprender sobre OCR, overlays y modelos de
-lenguaje locales). **No está pensada para pruebas evaluables reales** ni para
-ningún uso que infrinja normas académicas o de examen. Úsala de forma
-responsable.
+o controlados** — aprender sobre OCR, overlays, RAG y modelos de lenguaje
+locales. **No está pensada para pruebas evaluables reales** ni para ningún uso
+que infrinja normas académicas o de examen. Úsala de forma responsable.
 
 ---
 
-## ¿Qué hace, paso a paso?
+## Novedades de la v2
 
-Al pulsar **Start**, un worker en segundo plano repite cada *X* segundos:
+- Configuración persistente y editable desde la interfaz (nada de constantes
+  escondidas en el código).
+- Interfaz rediseñada: pestañas *Sesión / Ajustes / Diagnóstico*, tema claro y
+  oscuro, historial en tabla, contadores de sesión y bandeja del sistema.
+- Respuestas garantizadas en JSON gracias a los *structured outputs* de Ollama.
+- Selector de monitor, región de captura y preprocesado de OCR configurable.
+- Salto del OCR cuando la pantalla no cambia: menos CPU y menos latencia.
+- 83 tests con pytest y CI en GitHub Actions.
 
-1. Captura la pantalla (`mss`).
-2. Ejecuta OCR (`pytesseract`) y extrae texto **y coordenadas** de cada palabra.
-3. Limpia el texto. Si no hay texto suficiente → `NADA`.
-4. Envía el texto a Ollama (`/api/generate`) con un prompt que obliga a
-   responder en JSON.
-5. Procesa el JSON y actualiza la GUI, el overlay y/o las notificaciones.
-
-La interfaz **no se congela** porque el procesamiento ocurre en un hilo aparte.
+El detalle completo está en el [CHANGELOG](CHANGELOG.md).
 
 ---
 
-## Funciones avanzadas
+## Cómo funciona
 
-- **Búsqueda web (opcional)**: en preguntas abiertas busca en internet
-  (DuckDuckGo, con respaldo de Wikipedia) y pasa fragmentos a la IA como
-  contexto. Se activa con la casilla *"Usar búsqueda web"*. Los TEST no la usan
-  para mantenerse instantáneos.
-- **Teoría de la asignatura (RAG local)**: coloca PDFs/textos en la raíz del
-  proyecto y la app los indexa (BM25) para responder con vuestro material. Se
-  activa con la casilla *"Usar teoría de la asignatura"*. No requiere descargas
-  ni modelo de embeddings.
-- **Portapapeles**: la respuesta de una pregunta abierta se copia
-  automáticamente al portapapeles.
-- **Historial sin repetir**: las preguntas ya respondidas se listan en su panel
-  y no se vuelven a consultar a la IA (evita notificaciones duplicadas).
-- **Cadencia por tipo**: los TEST se refrescan casi al instante; las preguntas
-  abiertas esperan más (~15 s) para darte tiempo a escribir.
-- **Cierre de emergencia**: **Ctrl+F12** (atajo *global*: funciona aunque la app
-  no tenga el foco) cierra la aplicación al instante y oculta el overlay.
-- **Logs**: cada sesión se guarda en `logs/app.log` (UTF-8, rotativo).
+```
+┌──────────┐   ┌────────────┐   ┌───────────────┐   ┌──────────┐   ┌───────────┐
+│ Captura  │──▶│ ¿Cambió la │──▶│ OCR Tesseract │──▶│ Contexto │──▶│  Ollama   │
+│  (mss)   │   │  pantalla? │   │ texto + cajas │   │ apuntes  │   │ JSON con  │
+└──────────┘   └────────────┘   └───────────────┘   │ + web    │   │  esquema  │
+                     │ no                            └──────────┘   └─────┬─────┘
+                     └──────────── siguiente ciclo ────────────────        │
+                                                                           ▼
+                                          ┌────────────────────────────────────┐
+                                          │ badge + recuadro · notificación ·  │
+                                          │ portapapeles · historial · logs    │
+                                          └────────────────────────────────────┘
+```
+
+Cada paso está en su módulo y el bucle vive en un `QThread`, así que la
+interfaz nunca se congela.
+
+### Decisiones de diseño
+
+- **Esquema JSON en `format`**: en vez de rogarle al modelo que devuelva JSON,
+  se le pasa el esquema y Ollama restringe la generación. Si el servidor es
+  antiguo, se degrada solo a `format: "json"` y, en el peor caso, se parsea el
+  texto (aguantando vallas markdown y llaves dentro de cadenas).
+- **La primera pregunta sin responder la elige el código, no la IA**: los
+  modelos pequeños se saltan el orden de arriba a abajo, así que se detecta en
+  Python y se le indica explícitamente cuál responder.
+- **Comparación de fotogramas antes del OCR**: una miniatura 32×32 en escala de
+  grises basta para saber si la pantalla ha cambiado. Es órdenes de magnitud
+  más barato que una pasada de Tesseract.
+- **BM25 en lugar de embeddings** para los apuntes: cero descargas, cero GPU y
+  resultados de sobra para buscar el pasaje de un temario.
+- **Cadencia por tipo**: los tests se refrescan en ~2 s; tras una pregunta
+  abierta se esperan ~15 s para darte tiempo a escribir.
 
 ---
 
@@ -76,7 +97,7 @@ La interfaz **no se congela** porque el procesamiento ocurre en un hilo aparte.
 - **Windows 10/11**
 - **Python 3.11+**
 - **Tesseract OCR** (instalación nativa de Windows)
-- **Ollama** con un modelo descargado (por defecto `gemma4:latest`)
+- **Ollama** con al menos un modelo descargado
 
 ---
 
@@ -84,51 +105,46 @@ La interfaz **no se congela** porque el procesamiento ocurre en un hilo aparte.
 
 ### 1) Python 3.11+
 
-Descarga desde <https://www.python.org/downloads/windows/> e instala marcando
-**"Add Python to PATH"**. Comprueba:
+Descárgalo de <https://www.python.org/downloads/windows/> marcando
+**"Add Python to PATH"**, o con winget:
 
 ```powershell
-python --version
+winget install Python.Python.3.12
 ```
 
-### 2) Tesseract OCR (Windows)
+### 2) Tesseract OCR
 
 Instalador recomendado (build de UB-Mannheim):
 <https://github.com/UB-Mannheim/tesseract/wiki>
 
-- Instala en la ruta por defecto:
-  `C:\Program Files\Tesseract-OCR\tesseract.exe`
-- (Opcional) Durante la instalación, añade los **idiomas** que necesites
-  (p. ej. *Spanish*) para mejorar el OCR en español.
-
-La app intenta localizar Tesseract automáticamente en las rutas habituales. Si
-lo instalaste en otra carpeta, define una variable de entorno:
-
 ```powershell
-$env:TESSERACT_CMD = "D:\ruta\a\tesseract.exe"
+winget install UB-Mannheim.TesseractOCR
 ```
 
-> Si no instalas el idioma español, la app hace *fallback* automático a inglés.
+Durante la instalación, **añade el idioma español** para mejorar el OCR. La app
+busca `tesseract.exe` en las rutas habituales; si lo instalaste en otro sitio,
+indícalo en **Ajustes → Ruta de tesseract.exe** o define `TESSERACT_CMD`.
 
 ### 3) Ollama
 
-Descarga e instala desde <https://ollama.com/download>. Luego descarga el
-modelo por defecto:
+Descárgalo de <https://ollama.com/download> y baja un modelo:
 
 ```powershell
-ollama pull gemma4:latest
+ollama pull gemma3:4b
 ```
 
-Asegúrate de que Ollama está en marcha (su icono en la bandeja del sistema o el
-servidor en `http://localhost:11434`). Puedes cambiar el modelo desde la propia
-interfaz de la app.
+Modelos ligeros que funcionan bien: `gemma3:4b`, `llama3.2:3b`, `qwen2.5:7b`.
+Cuanto más grande, mejor respuesta y más latencia.
 
 ### 4) Dependencias de Python
 
-(Recomendado) crea un entorno virtual e instala los requisitos:
+```powershell
+.\run.ps1 -Setup
+```
+
+o a mano:
 
 ```powershell
-cd ai-screen-quiz-helper
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
 pip install -r requirements.txt
@@ -139,14 +155,59 @@ pip install -r requirements.txt
 ## Ejecución
 
 ```powershell
-python main.py
+.\run.ps1
+```
+
+`run.ps1` localiza Tesseract, arranca el servidor de Ollama si hace falta y
+abre la aplicación. Alternativas:
+
+```powershell
+.\run.ps1 -Console      # con consola visible, para depurar
+python main.py          # directo, con el venv activado
+python main.py --log-level DEBUG
+python main.py --reset-config
 ```
 
 En la ventana:
 
-1. Ajusta el **modelo** y el **intervalo** (por defecto 5 s) si quieres.
-2. Pulsa **Probar Ollama** y **Probar OCR** para validar el entorno.
-3. Pulsa **Start** para comenzar y **Stop** para detener.
+1. Ve a **Diagnóstico** y pulsa *Probar Ollama* y *Probar OCR*.
+2. Ajusta modelo, intervalo y monitor en **Ajustes** (se guardan solos).
+3. Pulsa **Iniciar**.
+
+---
+
+## Funciones
+
+- **Badge de respuesta** en la esquina que elijas, con la letra del test.
+- **Recuadro sobre la opción correcta** cuando el OCR consigue localizarla.
+- **Apuntes de la asignatura (RAG local)**: deja PDF/TXT/MD en `theory/` y la
+  app los indexa con BM25 para que la IA responda con tu material. El índice se
+  cachea y solo se reconstruye si cambian los ficheros.
+- **Búsqueda web opcional** (DuckDuckGo con respaldo de Wikipedia) en preguntas
+  abiertas; los tests no la usan para mantenerse instantáneos.
+- **Portapapeles e historial**: las respuestas abiertas se copian solas y las
+  preguntas ya resueltas no se vuelven a consultar a la IA.
+- **Cierre de emergencia**: `Ctrl+F12` (atajo *global*, funciona sin foco)
+  cierra la app al instante y oculta el overlay.
+- **Bandeja del sistema**: minimiza sin ocupar barra de tareas.
+- **Logs** rotativos en `%APPDATA%\ai-screen-quiz-helper\logs\app.log`, también
+  visibles en la pestaña *Sesión*.
+
+---
+
+## Configuración
+
+Los ajustes se guardan en `%APPDATA%\ai-screen-quiz-helper\config.json`
+(cámbialo con `--config` o con la variable `AISQH_CONFIG`).
+
+| Sección | Ajustes destacados |
+| --- | --- |
+| `ollama` | `model`, `base_url`, `temperature`, `request_timeout`, `keep_alive`, `use_json_schema` |
+| `ocr` | `languages`, `psm`, `min_word_confidence`, `grayscale`, `upscale`, `tesseract_cmd` |
+| `capture` | `monitor_index`, `region` |
+| `analysis` | `interval_seconds`, `test_interval_seconds`, `open_interval_seconds`, `min_confidence`, `use_web_search`, `use_theory`, `skip_unchanged_frames` |
+| `overlay` | `position`, `size`, `duration_ms`, `opacity`, `show_open_answers` |
+| `ui` | `theme`, `notifications`, `copy_open_answers`, `minimize_to_tray` |
 
 ---
 
@@ -154,22 +215,43 @@ En la ventana:
 
 ```
 ai-screen-quiz-helper/
-├─ main.py                 # Punto de entrada
-├─ requirements.txt
-├─ README.md
-└─ app/
-   ├─ __init__.py
-   ├─ main_window.py       # GUI principal (PyQt6)
-   ├─ worker.py            # Bucle en segundo plano (QThread)
-   ├─ screen_capture.py    # Captura con mss
-   ├─ ocr_engine.py        # OCR con pytesseract (texto + coordenadas)
-   ├─ ollama_client.py     # Cliente HTTP de Ollama
-   ├─ overlay.py           # Badge de respuesta (esquina sup. derecha), click-through
-   ├─ notifier.py          # Notificaciones Windows (winotify) + anti-spam
-   ├─ web_search.py        # Búsqueda web (DuckDuckGo + Wikipedia)
-   ├─ theory.py            # Índice RAG (BM25) de los PDFs de teoría
-   └─ utils.py             # Logging, limpieza, parseo JSON, localización opción
+├─ main.py                  # Punto de entrada y argumentos de CLI
+├─ run.ps1 / run.bat        # Lanzadores para Windows
+├─ pyproject.toml           # Metadatos, ruff y pytest
+├─ theory/                  # Tus apuntes (ignorados por git)
+├─ app/
+│  ├─ config.py             # Configuración persistente (dataclasses -> JSON)
+│  ├─ models.py             # Tipos de dominio (AnalysisResult, OcrWord, ...)
+│  ├─ screen_capture.py     # Captura con mss, monitores y firma de fotograma
+│  ├─ ocr_engine.py         # OCR con pytesseract (texto + coordenadas)
+│  ├─ ollama_client.py      # Cliente /api/chat con esquema JSON
+│  ├─ theory.py             # Índice BM25 de apuntes, con caché en disco
+│  ├─ web_search.py         # DuckDuckGo + Wikipedia, con caché LRU
+│  ├─ worker.py             # Bucle en segundo plano (QThread)
+│  ├─ overlay.py            # Badge y recuadro click-through
+│  ├─ notifier.py           # Notificaciones de Windows
+│  ├─ hotkey.py             # Atajos globales (RegisterHotKey)
+│  ├─ utils.py              # Logging, limpieza, parseo JSON, heurísticas
+│  └─ ui/
+│     ├─ main_window.py     # Ventana principal
+│     ├─ theme.py           # Paletas y hoja de estilos
+│     └─ widgets.py         # Card, StatusPill, StatTile...
+└─ tests/                   # 83 tests (pytest)
 ```
+
+---
+
+## Desarrollo
+
+```powershell
+pip install -r requirements-dev.txt
+ruff check .
+pytest
+```
+
+Los tests no necesitan Tesseract, Ollama ni pantalla: la capa de dominio está
+aislada y el worker se prueba con dobles. En CI se ejecutan sobre Windows con
+`QT_QPA_PLATFORM=offscreen`.
 
 ---
 
@@ -177,43 +259,33 @@ ai-screen-quiz-helper/
 
 | Problema | Causa probable | Solución |
 | --- | --- | --- |
-| "No se pudo conectar con Ollama" | Ollama no está abierto | Abre Ollama / inicia el servicio en `localhost:11434`. |
-| "El modelo no está descargado" | Falta el modelo | `ollama pull gemma4:latest` (o el que uses). |
-| "No se encontró Tesseract OCR" | Tesseract no instalado o fuera del PATH | Instálalo y/o define `TESSERACT_CMD`. |
-| OCR devuelve poco/mal texto | Texto pequeño o idioma no instalado | Aumenta el tamaño en pantalla; instala el idioma en Tesseract. |
-| La IA tarda mucho (timeout) | Modelo grande / equipo lento | Usa un modelo más ligero o sube el intervalo. |
-| No aparece la letra de respuesta | Confianza de la IA baja, o no es un test claro | Revisa `logs/app.log`; en tests claros debería mostrarse arriba a la derecha. |
-| "JSON inválido devuelto por la IA" | El modelo no respetó el formato | La app lo gestiona y reintenta en el siguiente ciclo; prueba otro modelo. |
+| "No se pudo conectar con Ollama" | El servidor no está arrancado | Abre Ollama o ejecuta `ollama serve`. |
+| "El modelo no está descargado" | Falta el modelo | `ollama pull gemma3:4b`, o pulsa *Actualizar lista* en Ajustes. |
+| "No se encontró Tesseract OCR" | No instalado o fuera del PATH | Instálalo e indica la ruta en Ajustes. |
+| OCR con poco o mal texto | Texto pequeño o idioma no instalado | Sube *Reescalado antes del OCR* a 1.5–2.0 e instala el idioma. |
+| La IA tarda mucho | Modelo grande o equipo lento | Usa un modelo más ligero o sube el intervalo. |
+| No aparece la letra | Confianza por debajo del umbral | Baja *Confianza mínima para actuar* o revisa el registro. |
+| El recuadro cae desplazado | Varios monitores con escalados distintos | Captura solo el monitor donde está el cuestionario. |
 
 ---
 
 ## Limitaciones conocidas
 
-- **Badge de respuesta**: se muestra en la esquina superior derecha del monitor
-  **primario**; ya no depende de acertar la posición de la opción, así que evita
-  los problemas de DPI/posicionamiento del enfoque anterior.
-- **Multimonitor**: por defecto se captura el monitor primario.
-- La detección de coordenadas de la opción depende de que el OCR reconozca el
-  marcador (`A`, `A)`, `A.`…). Si no lo reconoce, se usa una posición
-  aproximada.
-- La calidad de la respuesta depende del modelo de Ollama y de la calidad del
-  OCR.
+- El recuadro de la opción depende de que el OCR reconozca el marcador
+  (`A`, `A)`, `A.`…). Si no lo encuentra, se muestra solo el badge.
+- Con monitores de DPI mixto la conversión de coordenadas puede desviarse unos
+  píxeles.
+- La calidad de la respuesta depende del modelo y de la calidad del OCR.
 
----
+## Ideas para el futuro
 
-## Próximas mejoras posibles
-
-- Selector de monitor en la interfaz.
-- Captura por región/recorte en lugar de pantalla completa.
-- Resaltado de la opción (rectángulo) además del punto.
-- Soporte robusto de DPI/multimonitor usando coordenadas nativas de Windows.
-- Caché de resultados y deduplicación más fina.
-- Configuración del idioma de OCR desde la GUI.
+- Selector de región dibujando sobre la pantalla.
 - Empaquetado como `.exe` con PyInstaller.
+- Historial persistente entre sesiones y exportación a CSV.
+- Soporte de coordenadas nativas de Windows para DPI mixto.
 
 ---
 
-## License
+## Licencia
 
-Este proyecto se distribuye bajo la licencia MIT. Consulta el archivo
-[LICENSE](LICENSE) para más detalles.
+MIT. Consulta [LICENSE](LICENSE).

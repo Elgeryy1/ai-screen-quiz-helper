@@ -1,7 +1,7 @@
-"""Utilidades compartidas: logging, limpieza de texto, hashing y parseo de JSON.
+"""Utilidades puras: logging, limpieza de texto, hashing y parseo de JSON.
 
 Este módulo no depende de PyQt ni de servicios externos, de modo que puede
-reutilizarse y testearse de forma aislada.
+reutilizarse y testearse de forma aislada (ver ``tests/test_utils.py``).
 """
 
 from __future__ import annotations
@@ -9,56 +9,64 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
-import os
 import re
+from collections.abc import Iterable, Sequence
 from logging.handlers import RotatingFileHandler
-from typing import Any, Dict, List, Optional
+from pathlib import Path
+from typing import Any
+
+from .config import user_data_dir
+from .models import OcrWord
 
 # ---------------------------------------------------------------------------
 # Logging
 # ---------------------------------------------------------------------------
 
-_LOG_FORMAT = "%(asctime)s | %(levelname)-7s | %(name)s | %(message)s"
-_DATE_FORMAT = "%H:%M:%S"
+_LOG_FORMAT = "%(asctime)s | %(levelname)-7s | %(name)-16s | %(message)s"
+_CONSOLE_DATE_FORMAT = "%H:%M:%S"
 _FILE_DATE_FORMAT = "%Y-%m-%d %H:%M:%S"
 
 
-def default_log_path() -> str:
-    """Ruta por defecto del fichero de log (carpeta ``logs/`` del proyecto)."""
-    base = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    return os.path.join(base, "logs", "app.log")
+def default_log_path() -> Path:
+    """Fichero de log por defecto, en la carpeta de datos del usuario."""
+    return user_data_dir() / "logs" / "app.log"
 
 
 def setup_logging(
-    level: int = logging.INFO, log_file: Optional[str] = None
+    level: str | int = logging.INFO, log_file: Path | None = None
 ) -> logging.Logger:
     """Configura el logger raíz: consola + fichero rotativo (UTF-8).
 
-    El fichero permite revisar lo ocurrido en sesiones anteriores (la app se
-    lanza con ``pythonw`` y no tiene consola visible).
-
-    Devuelve el logger del paquete ``app`` para comodidad.
+    Es idempotente: llamarlo dos veces no duplica handlers, solo actualiza el
+    nivel. Devuelve el logger del paquete para comodidad.
     """
+    if isinstance(level, str):
+        level = getattr(logging, level.strip().upper(), logging.INFO)
+
     root = logging.getLogger()
-    if not root.handlers:
+    if not any(getattr(h, "_aisqh", False) for h in root.handlers):
         console = logging.StreamHandler()
-        console.setFormatter(logging.Formatter(_LOG_FORMAT, _DATE_FORMAT))
+        console.setFormatter(logging.Formatter(_LOG_FORMAT, _CONSOLE_DATE_FORMAT))
+        console._aisqh = True  # type: ignore[attr-defined]
         root.addHandler(console)
 
-        # Fichero rotativo (no rompe la app si no se puede escribir).
-        path = log_file or default_log_path()
+        path = Path(log_file or default_log_path())
         try:
-            os.makedirs(os.path.dirname(path), exist_ok=True)
+            path.parent.mkdir(parents=True, exist_ok=True)
             file_handler = RotatingFileHandler(
                 path, maxBytes=1_000_000, backupCount=3, encoding="utf-8"
             )
             file_handler.setFormatter(
                 logging.Formatter(_LOG_FORMAT, _FILE_DATE_FORMAT)
             )
+            file_handler._aisqh = True  # type: ignore[attr-defined]
             root.addHandler(file_handler)
             logging.getLogger("app").info("Log de fichero: %s", path)
-        except Exception:  # noqa: BLE001
-            pass
+        except OSError as exc:
+            logging.getLogger("app").warning(
+                "No se pudo abrir el log de fichero (%s): %s", path, exc
+            )
+
     root.setLevel(level)
     return logging.getLogger("app")
 
@@ -72,23 +80,19 @@ def get_logger(name: str) -> logging.Logger:
 # Texto
 # ---------------------------------------------------------------------------
 
-# Caracteres alfanuméricos mínimos para considerar que "hay texto suficiente".
+# Umbral mínimo para considerar que "hay texto suficiente" en pantalla.
 MIN_MEANINGFUL_CHARS = 12
 MIN_MEANINGFUL_WORDS = 3
 
+_ACCENTED = "ÁÉÍÓÚÜÑÇÀÈÌÒáéíóúüñçàèìòï"
+
 
 def clean_text(text: str) -> str:
-    """Normaliza el texto OCR: colapsa espacios y limpia líneas vacías.
-
-    No altera el contenido semántico; solo facilita el trabajo de la IA y
-    reduce el tamaño del prompt.
-    """
+    """Normaliza el texto OCR: colapsa espacios y elimina líneas vacías."""
     if not text:
         return ""
-
-    lines: List[str] = []
+    lines: list[str] = []
     for raw_line in text.splitlines():
-        # Colapsa espacios/tabs múltiples dentro de la línea.
         line = re.sub(r"[ \t]+", " ", raw_line).strip()
         if line:
             lines.append(line)
@@ -98,22 +102,18 @@ def clean_text(text: str) -> str:
 def has_enough_text(text: str) -> bool:
     """Heurística para decidir si merece la pena consultar a la IA.
 
-    Evita llamadas innecesarias a Ollama cuando la pantalla no contiene
-    una pregunta legible (escritorio vacío, ruido, etc.).
+    Evita llamadas innecesarias cuando la pantalla no contiene una pregunta
+    legible (escritorio vacío, ruido del OCR, etc.).
     """
     if not text:
         return False
-    alnum = re.sub(r"[^0-9A-Za-zÁÉÍÓÚÜÑáéíóúüñ]", "", text)
+    alnum = re.sub(rf"[^0-9A-Za-z{_ACCENTED}]", "", text)
     words = [w for w in re.split(r"\s+", text.strip()) if w]
     return len(alnum) >= MIN_MEANINGFUL_CHARS and len(words) >= MIN_MEANINGFUL_WORDS
 
 
 def truncate_text(text: str, max_chars: int = 4000) -> str:
-    """Recorta texto muy largo para no saturar el prompt de la IA.
-
-    Pantallas con mucho texto se truncan de forma segura conservando el inicio,
-    que suele contener el enunciado y las opciones.
-    """
+    """Recorta texto muy largo conservando el inicio (enunciado y opciones)."""
     if len(text) <= max_chars:
         return text
     return text[:max_chars].rstrip() + "\n[...texto truncado...]"
@@ -128,22 +128,20 @@ def text_hash(text: str) -> str:
 # Parseo de la respuesta JSON de la IA
 # ---------------------------------------------------------------------------
 
-VALID_TYPES = {"TEST", "ABIERTA", "NADA"}
 
-
-def extract_json(raw: str) -> Optional[Dict[str, Any]]:
+def extract_json(raw: str) -> dict[str, Any] | None:
     """Extrae el primer objeto JSON válido de la respuesta de la IA.
 
-    Los modelos a veces envuelven el JSON en ```json ... ``` o añaden texto
-    antes/después. Esta función intenta varias estrategias antes de rendirse.
-    Devuelve ``None`` si no logra parsear nada.
+    Los modelos a veces envuelven el JSON en vallas markdown o añaden texto
+    alrededor. Se prueban varias estrategias antes de rendirse; devuelve
+    ``None`` si no logra parsear nada.
     """
     if not raw:
         return None
 
     candidate = raw.strip()
 
-    # 1) Quitar vallas de markdown ```json ... ``` o ``` ... ```
+    # 1) Quitar vallas de markdown.
     fence = re.search(r"```(?:json)?\s*(.*?)```", candidate, re.DOTALL | re.IGNORECASE)
     if fence:
         candidate = fence.group(1).strip()
@@ -153,7 +151,7 @@ def extract_json(raw: str) -> Optional[Dict[str, Any]]:
     if parsed is not None:
         return parsed
 
-    # 3) Buscar el primer bloque {...} balanceado dentro del texto.
+    # 3) Primer bloque {...} balanceado dentro del texto.
     block = _find_balanced_object(candidate)
     if block:
         parsed = _try_json(block)
@@ -163,23 +161,38 @@ def extract_json(raw: str) -> Optional[Dict[str, Any]]:
     return None
 
 
-def _try_json(text: str) -> Optional[Dict[str, Any]]:
+def _try_json(text: str) -> dict[str, Any] | None:
     try:
         data = json.loads(text)
-        return data if isinstance(data, dict) else None
     except (json.JSONDecodeError, TypeError):
         return None
+    return data if isinstance(data, dict) else None
 
 
-def _find_balanced_object(text: str) -> Optional[str]:
-    """Devuelve la subcadena del primer objeto JSON con llaves balanceadas."""
+def _find_balanced_object(text: str) -> str | None:
+    """Devuelve la subcadena del primer objeto JSON con llaves balanceadas.
+
+    Ignora las llaves que aparecen dentro de cadenas para no cortar en falso.
+    """
     start = text.find("{")
     if start == -1:
         return None
     depth = 0
+    in_string = False
+    escaped = False
     for i in range(start, len(text)):
         ch = text[i]
-        if ch == "{":
+        if in_string:
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_string = False
+            continue
+        if ch == '"':
+            in_string = True
+        elif ch == "{":
             depth += 1
         elif ch == "}":
             depth -= 1
@@ -188,169 +201,104 @@ def _find_balanced_object(text: str) -> Optional[str]:
     return None
 
 
-def normalize_result(data: Optional[Dict[str, Any]]) -> Dict[str, Any]:
-    """Valida y normaliza el dict de la IA a un formato seguro y consistente.
-
-    Garantiza que siempre existan las claves esperadas con tipos correctos,
-    incluso si la IA devolvió algo parcial o inválido.
-    """
-    result: Dict[str, Any] = {
-        "tipo": "NADA",
-        "respuesta": "",
-        "confianza": 0.0,
-        "explicacion": "",
-    }
-    if not isinstance(data, dict):
-        return result
-
-    tipo = str(data.get("tipo", "NADA")).strip().upper()
-    result["tipo"] = tipo if tipo in VALID_TYPES else "NADA"
-
-    result["respuesta"] = str(data.get("respuesta", "")).strip()
-    result["explicacion"] = str(data.get("explicacion", "")).strip()
-
-    try:
-        conf = float(data.get("confianza", 0.0))
-        result["confianza"] = max(0.0, min(1.0, conf))
-    except (TypeError, ValueError):
-        result["confianza"] = 0.0
-
-    return result
-
-
 # ---------------------------------------------------------------------------
-# Localización de la letra correcta dentro de los datos OCR
+# Localización de la opción correcta dentro de los datos OCR
 # ---------------------------------------------------------------------------
 
-# Variantes que puede tener una opción para la letra X: "X", "X)", "X.", "X:"...
+
 def _letter_variants(letter: str) -> set[str]:
+    """Formas en que el OCR puede leer el marcador de una opción."""
     letter = letter.upper()
-    base = [
+    return {
         letter,
         f"{letter})",
         f"{letter}.",
         f"{letter}:",
         f"{letter}-",
         f"({letter})",
+        f"[{letter}]",
         f"{letter}]",
-    ]
-    return {v.upper() for v in base}
+    }
 
 
-def extract_answer_letter(respuesta: str) -> Optional[str]:
-    """Obtiene la letra de opción (A-Z) a partir del campo ``respuesta``.
+def extract_answer_letter(answer: str) -> str | None:
+    """Obtiene la letra de opción (A-Z) a partir del texto de respuesta.
 
-    Acepta formatos como "A", "a)", "Opción B", "La C", etc.
+    Acepta formatos como "A", "a)", "Opción B", "La C", "Respuesta: D".
     """
-    if not respuesta:
+    if not answer:
         return None
-    match = re.search(r"\b([A-Za-z])\b", respuesta)
+    # Prioriza un marcador explícito al principio ("B)", "B.", "(B)").
+    lead = re.match(r"^\s*[\(\[]?([A-Za-z])[\)\.\:\-\]]", answer)
+    if lead:
+        return lead.group(1).upper()
+    match = re.search(r"\b([A-Za-z])\b", answer)
     if match:
         return match.group(1).upper()
-    # Como último recurso, el primer carácter alfabético.
-    for ch in respuesta:
+    for ch in answer:
         if ch.isalpha():
             return ch.upper()
     return None
 
 
-def find_option_box(
-    words: List[Dict[str, Any]], letter: str
-) -> Optional[Dict[str, int]]:
-    """Busca en los datos OCR la palabra que representa la opción ``letter``.
+def group_lines(words: Sequence[OcrWord]) -> list[dict[str, Any]]:
+    """Agrupa las palabras OCR en líneas (bloque + párrafo + línea).
 
-    ``words`` es una lista de dicts con claves: ``text``, ``left``, ``top``,
-    ``width``, ``height`` (coordenadas en píxeles de la imagen capturada).
-
-    Devuelve el box {left, top, width, height} de la coincidencia, o ``None``.
+    Cada línea lleva su texto, su caja envolvente en coordenadas de imagen y
+    las palabras ordenadas de izquierda a derecha.
     """
-    if not letter:
-        return None
-    variants = _letter_variants(letter)
-
-    for word in words:
-        token = str(word.get("text", "")).strip().upper()
-        if token in variants:
-            return {
-                "left": int(word["left"]),
-                "top": int(word["top"]),
-                "width": int(word["width"]),
-                "height": int(word["height"]),
-            }
-    return None
-
-
-def group_lines(words: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    """Agrupa las palabras OCR en líneas (por bloque + número de línea).
-
-    Devuelve una lista de líneas, cada una con su texto y su caja envolvente
-    (left/top/width/height) en coordenadas de imagen, y la lista de palabras
-    ordenadas de izquierda a derecha.
-    """
-    buckets: Dict[tuple, List[Dict[str, Any]]] = {}
+    buckets: dict[tuple[int, int, int], list[OcrWord]] = {}
     for w in words:
-        # Identidad de línea según Tesseract (bloque + párrafo + línea).
-        key = (
-            w.get("block_num", 0),
-            w.get("par_num", 0),
-            w.get("line_num", 0),
-        )
-        buckets.setdefault(key, []).append(w)
+        buckets.setdefault((w.block_num, w.par_num, w.line_num), []).append(w)
 
-    lines: List[Dict[str, Any]] = []
+    lines: list[dict[str, Any]] = []
     for ws in buckets.values():
-        ws_sorted = sorted(ws, key=lambda x: x["left"])
-        left = min(x["left"] for x in ws_sorted)
-        top = min(x["top"] for x in ws_sorted)
-        right = max(x["left"] + x["width"] for x in ws_sorted)
-        bottom = max(x["top"] + x["height"] for x in ws_sorted)
+        ws_sorted = sorted(ws, key=lambda x: x.left)
+        left = min(x.left for x in ws_sorted)
+        top = min(x.top for x in ws_sorted)
+        right = max(x.right for x in ws_sorted)
+        bottom = max(x.bottom for x in ws_sorted)
         lines.append(
             {
                 "words": ws_sorted,
-                "text": " ".join(str(x["text"]) for x in ws_sorted),
+                "text": " ".join(x.text for x in ws_sorted),
                 "left": int(left),
                 "top": int(top),
                 "width": int(right - left),
                 "height": int(bottom - top),
             }
         )
+    lines.sort(key=lambda ln: (ln["top"], ln["left"]))
     return lines
 
 
-def find_option_anchor(
-    words: List[Dict[str, Any]], letter: str
-) -> Optional[tuple[int, int]]:
-    """Devuelve el punto (x, y) en coords de imagen donde marcar la opción.
+def find_option_line_box(
+    words: Sequence[OcrWord], letter: str
+) -> dict[str, int] | None:
+    """Caja de la LÍNEA completa que corresponde a la opción ``letter``.
 
-    Estrategia, de más fiable a menos:
-    1. Busca la LÍNEA cuyo primer token sea el marcador de la opción
-       ("B", "B)", "B.", ...) y ancla al inicio de esa línea, centrado en
-       vertical. Esto ubica correctamente layouts tipo "B) París".
-    2. Si no hay, busca cualquier token suelto igual al marcador.
-
-    Devuelve ``None`` si no encuentra nada: es preferible no marcar a marcar en
-    un sitio equivocado/lejano.
+    Busca el marcador ("B", "B)", "B.", ...) entre los dos primeros tokens de
+    cada línea, que es donde aparece en los layouts tipo ``B) París``. Si no lo
+    encuentra devuelve ``None``: es preferible no resaltar nada a resaltar en
+    el sitio equivocado.
     """
     if not letter:
         return None
     variants = _letter_variants(letter)
-
-    # Busca el marcador de la opción ("B", "B)", "B.", ...) entre los PRIMEROS
-    # tokens de cada línea (tolerante a viñetas/radios a la izquierda). Ancla
-    # justo en el marcador. Si no aparece como marcador al inicio de una línea,
-    # NO devolvemos nada: es preferible no marcar a marcar en un sitio
-    # equivocado (un token suelto en mitad del texto daría posiciones lejanas).
     for line in group_lines(words):
         for w in line["words"][:2]:
-            token = str(w["text"]).strip().upper()
-            if token in variants:
-                y = line["top"] + line["height"] // 2
-                return (int(w["left"]), int(y))
+            if w.text.strip().upper() in variants:
+                return {
+                    "left": line["left"],
+                    "top": line["top"],
+                    "width": line["width"],
+                    "height": line["height"],
+                }
     return None
 
 
 # ---------------------------------------------------------------------------
-# Heurísticas de tipo de pregunta e identidad de la pregunta
+# Heurísticas sobre el contenido de la pantalla
 # ---------------------------------------------------------------------------
 
 # Línea que empieza por un marcador de opción: "A)", "b.", "(C)", "D:" ...
@@ -358,10 +306,10 @@ _OPTION_LINE_RE = re.compile(r"^\s*[\(\[]?([A-Da-d])[\)\.\:\-\]]", re.MULTILINE)
 
 
 def looks_like_test(text: str) -> bool:
-    """Heurística rápida: ¿el texto parece un test con opciones A/B/C/D?
+    """¿El texto parece un test con opciones A/B/C/D?
 
     Se usa para decidir si merece la pena buscar en la web (en los tests no,
-    para mantenerlos instantáneos).
+    para que la respuesta sea inmediata).
     """
     if not text:
         return False
@@ -375,7 +323,7 @@ def normalize_question(text: str) -> str:
 
 
 def question_preview(text: str, max_len: int = 140) -> str:
-    """Devuelve una vista previa corta de la pregunta (para historial/logs).
+    """Vista previa corta de la pregunta (para historial y logs).
 
     Prefiere la primera línea que parezca un enunciado (con '?' o '¿').
     """
@@ -390,22 +338,23 @@ def question_preview(text: str, max_len: int = 140) -> str:
 
 # Etiqueta de respuesta ("Resposta:", "Respuesta:", "Answer:").
 _ANSWER_LABEL_RE = re.compile(r"(?i)\b(resposta|respuesta|answer)\b\s*:?")
-# Marcadores de hueco vacío típicos ("(Escriu aquí...)", "(Escribe aquí...)").
+# Marcadores de hueco vacío ("(Escriu aquí...)", "(Escribe aquí...)").
 _PLACEHOLDER_RE = re.compile(
     r"(?i)(escri[ubt]\w*\s+(la\s+teva\s+|aqu[íi]|tu\s+)|your\s+answer|tu\s+respuesta)"
 )
 # Marca el inicio de una nueva pregunta/bloque (corta el área de respuesta).
-_NEW_QUESTION_RE = re.compile(r"(?i)(\bpregunta\b|\bbloc\b|\bbloque\b|secci[óo]|📝|🖥)")
+_NEW_QUESTION_RE = re.compile(r"(?i)(\bpregunta\b|\bbloc\b|\bbloque\b|secci[óo]n?\b)")
 
 
-def find_first_unanswered_question(text: str) -> Optional[str]:
-    """En un documento con varias preguntas, devuelve la PRIMERA (de arriba a
-    abajo) que aún no tiene respuesta escrita. Devuelve ``None`` si no parece un
-    documento multi-pregunta o si todas están respondidas.
+def find_first_unanswered_question(text: str) -> str | None:
+    """En un documento con varias preguntas, devuelve la primera sin responder.
 
     Una pregunta es una línea con '?'. Su "área de respuesta" es el texto hasta
-    la siguiente pregunta; se considera SIN responder si ese texto, quitando
-    etiquetas ("Resposta:") y huecos entre paréntesis/placeholder, queda vacío.
+    la siguiente pregunta o cabecera de bloque; se considera sin responder si
+    ese texto, quitando etiquetas y huecos, queda prácticamente vacío.
+
+    Devuelve ``None`` si no parece un documento multi-pregunta o si todas están
+    respondidas.
     """
     lines = [ln.rstrip() for ln in text.splitlines()]
     q_idx = [i for i, ln in enumerate(lines) if "?" in ln and len(ln.strip()) > 8]
@@ -414,20 +363,32 @@ def find_first_unanswered_question(text: str) -> Optional[str]:
 
     for start in q_idx:
         qtext = lines[start].strip()
-        # Área de respuesta: líneas tras la pregunta HASTA el siguiente marcador
-        # de pregunta/bloque (para no colar la cabecera de la pregunta siguiente).
-        answer_lines: List[str] = []
+        answer_lines: list[str] = []
         for j in range(start + 1, len(lines)):
             ln = lines[j].strip()
-            if _NEW_QUESTION_RE.search(ln):
+            if _NEW_QUESTION_RE.search(ln) or "?" in ln:
                 break
             answer_lines.append(ln)
         answer_block = " ".join(answer_lines)
-        # Quita huecos entre paréntesis (placeholders), etiquetas y placeholders.
         ans = re.sub(r"\([^)]*\)", " ", answer_block)
         ans = _ANSWER_LABEL_RE.sub(" ", ans)
         ans = _PLACEHOLDER_RE.sub(" ", ans)
-        real = re.sub(r"[^0-9a-záéíóúüñçàèìòïü]", "", ans.lower())
+        real = re.sub(rf"[^0-9a-z{_ACCENTED.lower()}]", "", ans.lower())
         if len(real) < 6:
-            return qtext  # primera sin respuesta real
-    return None  # todas parecen respondidas
+            return qtext
+    return None
+
+
+def human_duration(ms: float) -> str:
+    """Formatea una duración en milisegundos de forma legible."""
+    if ms < 1000:
+        return f"{int(ms)} ms"
+    return f"{ms / 1000:.1f} s"
+
+
+def first_non_empty(values: Iterable[str]) -> str:
+    """Primer elemento no vacío de una secuencia de textos."""
+    for value in values:
+        if value and value.strip():
+            return value.strip()
+    return ""

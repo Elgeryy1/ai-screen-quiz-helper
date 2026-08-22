@@ -1,209 +1,277 @@
 """Motor OCR basado en pytesseract.
 
-Extrae tanto el texto plano como los datos por palabra (con coordenadas),
-necesarios para ubicar las opciones A/B/C/D en pantalla.
+Extrae el texto plano y los datos por palabra (con coordenadas), necesarios
+para resaltar la opción correcta en pantalla.
 
-Gestiona de forma robusta los casos en que Tesseract no está instalado o el
-idioma solicitado no está disponible.
+Mejoras respecto al enfoque ingenuo:
+
+* el idioma efectivo se resuelve **una sola vez** y se cachea (antes se hacía
+  una pasada de prueba de OCR en cada fotograma);
+* preprocesado opcional (escala de grises + reescalado) que mejora bastante el
+  reconocimiento de texto pequeño;
+* ``psm`` y confianza mínima configurables desde los ajustes.
 """
 
 from __future__ import annotations
 
 import os
 import shutil
-from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional
+import time
+from typing import Any
 
 import pytesseract
 from PIL import Image
 from pytesseract import Output
 
+from .config import OcrSettings
+from .models import OcrResult, OcrWord
 from .utils import clean_text, get_logger
 
-log = get_logger("ocr_engine")
+log = get_logger("ocr")
 
 # Rutas habituales de instalación de Tesseract en Windows.
 _WINDOWS_DEFAULT_PATHS = [
     r"C:\Program Files\Tesseract-OCR\tesseract.exe",
     r"C:\Program Files (x86)\Tesseract-OCR\tesseract.exe",
+    os.path.expandvars(r"%LOCALAPPDATA%\Programs\Tesseract-OCR\tesseract.exe"),
+    os.path.expandvars(r"%USERPROFILE%\scoop\apps\tesseract\current\tesseract.exe"),
 ]
-
-# Confianza mínima (0-100) para conservar una palabra en los datos de boxes.
-_MIN_WORD_CONF = 30
 
 
 class TesseractNotFoundError(RuntimeError):
     """Se lanza cuando no se encuentra el ejecutable de Tesseract."""
 
 
-@dataclass
-class OcrResult:
-    """Resultado del OCR: texto limpio + palabras con coordenadas."""
+def locate_tesseract(explicit: str = "") -> str | None:
+    """Devuelve la ruta a tesseract.exe, buscándola en el orden habitual.
 
-    text: str
-    words: List[Dict[str, Any]] = field(default_factory=list)
-
-
-def _autoconfigure_tesseract_path() -> None:
-    """Intenta localizar tesseract.exe si no está en el PATH (solo Windows)."""
-    # Si ya está en el PATH, no hacemos nada.
-    if shutil.which("tesseract"):
-        return
-    # Variable de entorno explícita tiene prioridad.
-    env_path = os.environ.get("TESSERACT_CMD")
+    Prioridad: ruta explícita de la config > variable ``TESSERACT_CMD`` > PATH
+    > rutas de instalación conocidas.
+    """
+    if explicit and os.path.isfile(explicit):
+        return explicit
+    env_path = os.environ.get("TESSERACT_CMD", "")
     if env_path and os.path.isfile(env_path):
-        pytesseract.pytesseract.tesseract_cmd = env_path
-        return
+        return env_path
+    on_path = shutil.which("tesseract")
+    if on_path:
+        return on_path
     for path in _WINDOWS_DEFAULT_PATHS:
-        if os.path.isfile(path):
-            pytesseract.pytesseract.tesseract_cmd = path
-            log.info("Tesseract localizado en: %s", path)
-            return
+        if path and os.path.isfile(path):
+            return path
+    return None
 
 
 class OcrEngine:
-    """Ejecuta OCR sobre imágenes PIL.
+    """Ejecuta OCR sobre imágenes PIL según unos :class:`OcrSettings`."""
 
-    ``lang`` puede ser algo como "spa+eng". Si el idioma no está disponible,
-    se hace fallback automático a "eng" y, en última instancia, al idioma por
-    defecto de Tesseract.
-    """
+    def __init__(self, settings: OcrSettings | None = None) -> None:
+        self.settings = settings or OcrSettings()
+        self._resolved_lang: str | None = None
+        self._lang_checked_for = ""
+        self.configure()
 
-    def __init__(self, lang: str = "spa+eng") -> None:
-        self.lang = lang
-        _autoconfigure_tesseract_path()
+    # -- Configuración ------------------------------------------------------
 
-    # -- Comprobaciones -----------------------------------------------------
+    def configure(self, settings: OcrSettings | None = None) -> None:
+        """Aplica ajustes nuevos e invalida la caché de idioma si cambia."""
+        if settings is not None:
+            self.settings = settings
+        path = locate_tesseract(self.settings.tesseract_cmd)
+        if path:
+            pytesseract.pytesseract.tesseract_cmd = path
+        if self._lang_checked_for != self.settings.languages:
+            self._resolved_lang = None
+            self._lang_checked_for = ""
+
+    @property
+    def tesseract_path(self) -> str | None:
+        return locate_tesseract(self.settings.tesseract_cmd)
+
+    # -- Diagnóstico --------------------------------------------------------
 
     def check_available(self) -> str:
         """Verifica que Tesseract esté disponible y devuelve su versión.
 
-        Lanza :class:`TesseractNotFoundError` con un mensaje claro si no lo está.
+        Lanza :class:`TesseractNotFoundError` con un mensaje accionable si no.
         """
-        _autoconfigure_tesseract_path()
+        self.configure()
         try:
             version = str(pytesseract.get_tesseract_version())
-            log.info("Tesseract disponible, versión %s", version)
-            return version
         except Exception as exc:  # noqa: BLE001
             raise TesseractNotFoundError(
-                "No se encontró Tesseract OCR. Instálalo y/o define la variable "
-                "de entorno TESSERACT_CMD con la ruta a tesseract.exe."
+                "No se encontró Tesseract OCR. Instálalo desde "
+                "https://github.com/UB-Mannheim/tesseract/wiki o indica la ruta "
+                "a tesseract.exe en Ajustes."
             ) from exc
+        log.info("Tesseract %s en %s", version, self.tesseract_path)
+        return version
+
+    def available_languages(self) -> list[str]:
+        """Idiomas instalados en Tesseract (lista vacía si no se puede saber)."""
+        self.configure()
+        try:
+            return sorted(pytesseract.get_languages(config=""))
+        except Exception as exc:  # noqa: BLE001
+            log.debug("No se pudieron listar los idiomas de Tesseract: %s", exc)
+            return []
 
     # -- OCR ----------------------------------------------------------------
 
     def run(self, image: Image.Image) -> OcrResult:
-        """Ejecuta OCR completo (texto + datos de palabras) sobre la imagen.
+        """Ejecuta OCR completo (texto + palabras con coordenadas).
 
-        Nunca lanza por culpa de texto vacío; devuelve un :class:`OcrResult`
-        con ``text`` vacío y ``words`` vacíos si no se detecta nada.
-
-        Lanza :class:`TesseractNotFoundError` solo si el binario no existe.
+        Nunca lanza por texto vacío: devuelve un :class:`OcrResult` vacío. Solo
+        lanza :class:`TesseractNotFoundError` si falta el binario.
         """
-        lang = self._resolve_lang(image)
+        started = time.perf_counter()
+        prepared = self._preprocess(image)
+        lang = self._resolve_lang()
+        config = f"--psm {int(self.settings.psm)}"
 
         try:
             data = pytesseract.image_to_data(
-                image, lang=lang, output_type=Output.DICT
+                prepared, lang=lang, config=config, output_type=Output.DICT
             )
         except pytesseract.TesseractNotFoundError as exc:
             raise TesseractNotFoundError(
-                "No se encontró Tesseract OCR. Revisa la instalación."
+                "No se encontró Tesseract OCR. Revisa la instalación o la ruta "
+                "configurada en Ajustes."
             ) from exc
         except Exception as exc:  # noqa: BLE001
             log.error("Error ejecutando OCR: %s", exc)
-            return OcrResult(text="", words=[])
+            return OcrResult()
 
-        words = self._parse_words(data)
-        # Reconstruimos el texto a partir de las palabras detectadas; así el
-        # texto y las coordenadas provienen de la misma pasada de OCR.
+        scale = self._scale_factor()
+        words = self._parse_words(data, scale)
         text = clean_text(self._reconstruct_text(data))
-        return OcrResult(text=text, words=words)
+        elapsed = int((time.perf_counter() - started) * 1000)
+        return OcrResult(text=text, words=words, duration_ms=elapsed)
 
     # -- Internos -----------------------------------------------------------
 
-    def _resolve_lang(self, image: Image.Image) -> Optional[str]:
-        """Devuelve un idioma válido para esta instalación de Tesseract.
+    def _scale_factor(self) -> float:
+        return max(0.25, min(4.0, float(self.settings.upscale or 1.0)))
 
-        Prueba el idioma configurado; si falla por idioma faltante, hace
-        fallback a "eng" y luego al idioma por defecto (None).
+    def _preprocess(self, image: Image.Image) -> Image.Image:
+        """Prepara la imagen para Tesseract (gris + reescalado opcional)."""
+        prepared = image
+        if self.settings.grayscale:
+            prepared = prepared.convert("L")
+        scale = self._scale_factor()
+        if abs(scale - 1.0) > 0.01:
+            new_size = (
+                max(1, int(prepared.width * scale)),
+                max(1, int(prepared.height * scale)),
+            )
+            prepared = prepared.resize(new_size, Image.Resampling.LANCZOS)
+        return prepared
+
+    def _resolve_lang(self) -> str | None:
+        """Idioma válido para esta instalación, resuelto una sola vez.
+
+        Prueba el idioma configurado; si algún componente falta, cae a "eng" y
+        finalmente al idioma por defecto de Tesseract.
         """
-        candidates = [self.lang, "eng", None]
-        # Pequeña imagen de prueba para validar el idioma sin coste real.
-        probe = image.crop((0, 0, min(8, image.width), min(8, image.height)))
-        for cand in candidates:
-            try:
-                pytesseract.image_to_string(probe, lang=cand)
-                if cand != self.lang:
-                    log.warning(
-                        "Idioma '%s' no disponible; usando '%s'.",
-                        self.lang,
-                        cand or "default",
-                    )
-                return cand
-            except pytesseract.TesseractNotFoundError:
-                raise TesseractNotFoundError(
-                    "No se encontró Tesseract OCR. Revisa la instalación."
-                )
-            except Exception:  # noqa: BLE001 - idioma faltante u otro fallo
-                continue
-        return None
+        if self._resolved_lang is not None or self._lang_checked_for:
+            return self._resolved_lang
 
-    @staticmethod
-    def _parse_words(data: Dict[str, Any]) -> List[Dict[str, Any]]:
-        """Convierte la salida de image_to_data en una lista de palabras."""
-        words: List[Dict[str, Any]] = []
-        n = len(data.get("text", []))
+        wanted = (self.settings.languages or "").strip()
+        installed = set(self.available_languages())
+        candidate: str | None = None
+
+        if wanted and installed:
+            parts = [p for p in wanted.split("+") if p]
+            present = [p for p in parts if p in installed]
+            if len(present) == len(parts) and parts:
+                candidate = wanted
+            elif present:
+                candidate = "+".join(present)
+                log.warning(
+                    "Idiomas no instalados en Tesseract (%s); usando '%s'.",
+                    ", ".join(p for p in parts if p not in installed),
+                    candidate,
+                )
+            elif "eng" in installed:
+                candidate = "eng"
+                log.warning("Idioma '%s' no disponible; usando 'eng'.", wanted)
+        elif wanted:
+            # No hemos podido listar idiomas: confiamos en lo configurado.
+            candidate = wanted
+
+        self._resolved_lang = candidate
+        self._lang_checked_for = self.settings.languages
+        return candidate
+
+    def _parse_words(self, data: dict[str, Any], scale: float) -> list[OcrWord]:
+        """Convierte la salida de image_to_data en objetos :class:`OcrWord`.
+
+        Las coordenadas se devuelven en el espacio de la imagen ORIGINAL (se
+        deshace el reescalado del preprocesado).
+        """
+        words: list[OcrWord] = []
+        texts = data.get("text", [])
+        n = len(texts)
+        min_conf = float(self.settings.min_word_confidence)
+
         for i in range(n):
-            text = str(data["text"][i]).strip()
+            text = str(texts[i]).strip()
             if not text:
                 continue
             try:
                 conf = float(data["conf"][i])
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, KeyError):
                 conf = -1.0
-            if conf < _MIN_WORD_CONF:
+            if conf < min_conf:
                 continue
             words.append(
-                {
-                    "text": text,
-                    "conf": conf,
-                    "left": int(data["left"][i]),
-                    "top": int(data["top"][i]),
-                    "width": int(data["width"][i]),
-                    "height": int(data["height"][i]),
-                    "line_num": int(data.get("line_num", [0] * n)[i]),
-                    "par_num": int(data.get("par_num", [0] * n)[i]),
-                    "block_num": int(data.get("block_num", [0] * n)[i]),
-                }
+                OcrWord(
+                    text=text,
+                    conf=conf,
+                    left=int(data["left"][i] / scale),
+                    top=int(data["top"][i] / scale),
+                    width=int(data["width"][i] / scale),
+                    height=int(data["height"][i] / scale),
+                    line_num=int(_at(data, "line_num", i)),
+                    par_num=int(_at(data, "par_num", i)),
+                    block_num=int(_at(data, "block_num", i)),
+                )
             )
         return words
 
     @staticmethod
-    def _reconstruct_text(data: Dict[str, Any]) -> str:
-        """Reconstruye el texto respetando saltos de línea aproximados."""
-        n = len(data.get("text", []))
-        lines: List[str] = []
-        current_line_key = None
-        current_words: List[str] = []
+    def _reconstruct_text(data: dict[str, Any]) -> str:
+        """Reconstruye el texto respetando los saltos de línea detectados."""
+        texts = data.get("text", [])
+        n = len(texts)
+        lines: list[str] = []
+        current_key = None
+        current_words: list[str] = []
 
         for i in range(n):
-            text = str(data["text"][i]).strip()
+            text = str(texts[i]).strip()
             if not text:
                 continue
             key = (
-                data.get("block_num", [0] * n)[i],
-                data.get("par_num", [0] * n)[i],
-                data.get("line_num", [0] * n)[i],
+                _at(data, "block_num", i),
+                _at(data, "par_num", i),
+                _at(data, "line_num", i),
             )
-            if key != current_line_key:
+            if key != current_key:
                 if current_words:
                     lines.append(" ".join(current_words))
                 current_words = []
-                current_line_key = key
+                current_key = key
             current_words.append(text)
 
         if current_words:
             lines.append(" ".join(current_words))
         return "\n".join(lines)
+
+
+def _at(data: dict[str, Any], key: str, index: int, default: int = 0) -> int:
+    """Acceso seguro a las columnas opcionales de ``image_to_data``."""
+    try:
+        return int(data[key][index])
+    except (KeyError, IndexError, TypeError, ValueError):
+        return default

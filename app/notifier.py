@@ -1,12 +1,11 @@
 """Notificaciones nativas de Windows mediante winotify.
 
-Incluye anti-spam: no repite la misma notificación si el texto OCR de origen no
-ha cambiado (se compara por hash).
+Incluye anti-spam (no repite la misma respuesta) y degradación limpia: si
+winotify no está disponible o las notificaciones están desactivadas, se limita
+a registrar el aviso en el log y la app sigue funcionando.
 """
 
 from __future__ import annotations
-
-from typing import Optional
 
 from .utils import get_logger, text_hash
 
@@ -14,6 +13,7 @@ log = get_logger("notifier")
 
 try:
     from winotify import Notification
+
     _WINOTIFY_AVAILABLE = True
 except Exception:  # noqa: BLE001 - winotify solo existe en Windows
     Notification = None  # type: ignore[assignment]
@@ -23,48 +23,51 @@ except Exception:  # noqa: BLE001 - winotify solo existe en Windows
 class Notifier:
     """Muestra notificaciones de Windows evitando repeticiones."""
 
-    def __init__(self, app_id: str = "AI Screen Quiz Helper") -> None:
+    def __init__(self, app_id: str = "AI Screen Quiz Helper", enabled: bool = True) -> None:
         self.app_id = app_id
-        self._last_hash: Optional[str] = None
+        self.enabled = enabled
+        self._last_hash: str | None = None
         if not _WINOTIFY_AVAILABLE:
-            log.warning(
-                "winotify no está disponible; las notificaciones se omitirán."
-            )
+            log.warning("winotify no está disponible; se omitirán las notificaciones.")
+
+    @property
+    def available(self) -> bool:
+        return _WINOTIFY_AVAILABLE
 
     def reset(self) -> None:
-        """Olvida el último texto notificado (al hacer Stop/Start)."""
+        """Olvida la última notificación (al arrancar una sesión nueva)."""
         self._last_hash = None
 
-    def notify_open_question(self, answer: str, source_text: str) -> bool:
-        """Notifica una pregunta ABIERTA con la respuesta sugerida.
+    def notify_open_question(self, answer: str) -> bool:
+        """Notifica la respuesta sugerida a una pregunta abierta.
 
-        Devuelve ``True`` si se mostró la notificación, ``False`` si se omitió
-        (por anti-spam o porque winotify no está disponible).
+        Devuelve ``True`` solo si la notificación llegó a mostrarse.
         """
-        current = text_hash(source_text)
-        if current == self._last_hash:
-            log.debug("Notificación omitida (texto sin cambios).")
+        if not self.enabled:
             return False
 
-        title = "Pregunta abierta detectada"
-        message = answer.strip() or "(sin respuesta sugerida)"
+        message = (answer or "").strip()
+        if not message:
+            return False
 
+        current = text_hash(message)
+        if current == self._last_hash:
+            log.debug("Notificación omitida (misma respuesta).")
+            return False
+        self._last_hash = current
+
+        title = "Pregunta abierta detectada"
         if not _WINOTIFY_AVAILABLE or Notification is None:
-            log.info("[NOTIF simulada] %s: %s", title, message)
-            self._last_hash = current
+            log.info("[notificación simulada] %s: %s", title, message)
             return False
 
         try:
             toast = Notification(
-                app_id=self.app_id,
-                title=title,
-                msg=message,
-                duration="short",
+                app_id=self.app_id, title=title, msg=message, duration="short"
             )
             toast.show()
-            self._last_hash = current
-            log.info("Notificación mostrada: %s", message)
+            log.info("Notificación mostrada: %s", message[:80])
             return True
         except Exception as exc:  # noqa: BLE001
-            log.error("Error mostrando notificación: %s", exc)
+            log.error("Error mostrando la notificación: %s", exc)
             return False

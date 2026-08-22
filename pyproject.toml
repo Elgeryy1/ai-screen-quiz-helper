@@ -1,0 +1,66 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ai-screen-quiz-helper"
+version = "2.0.0"
+description = "Demo educativa de IA local: captura de pantalla + OCR (Tesseract) + LLM local (Ollama)."
+readme = "README.md"
+requires-python = ">=3.11"
+license = { file = "LICENSE" }
+authors = [{ name = "Elgeryy1" }]
+keywords = ["ocr", "ollama", "pyqt6", "tesseract", "local-ai"]
+classifiers = [
+    "Environment :: Win32 (MS Windows)",
+    "Intended Audience :: Education",
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Multimedia :: Graphics :: Capture :: Screen Capture",
+]
+dependencies = [
+    "PyQt6>=6.6,<7",
+    "mss>=9.0",
+    "pillow>=10.0",
+    "pytesseract>=0.3.10",
+    "requests>=2.31",
+    "winotify>=1.1; sys_platform == 'win32'",
+    "ddgs>=9.0",
+    "pypdf>=4.0",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8.0", "pytest-qt>=4.4", "ruff>=0.6"]
+
+[project.urls]
+Homepage = "https://github.com/Elgeryy1/ai-screen-quiz-helper"
+Issues = "https://github.com/Elgeryy1/ai-screen-quiz-helper/issues"
+
+[project.gui-scripts]
+ai-screen-quiz-helper = "main:main"
+
+[tool.setuptools]
+packages = ["app", "app.ui"]
+py-modules = ["main"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+filterwarnings = ["ignore::DeprecationWarning"]
+
+[tool.ruff]
+line-length = 90
+target-version = "py311"
+exclude = [".venv", "build", "dist"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B", "C4", "SIM"]
+ignore = [
+    "E501",   # la longitud la controla el formateador
+    "B008",   # llamadas en argumentos por defecto (patrón común en Qt)
+    "SIM105", # contextlib.suppress no siempre es más legible aquí
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["E402"]
