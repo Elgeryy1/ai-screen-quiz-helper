@@ -75,6 +75,15 @@ QFrame#HeaderBar {{
     border-bottom: 1px solid {border};
 }}
 
+/* Las etiquetas y casillas heredan el fondo de la tarjeta, no el de la página:
+   sin esto se recortan como rectángulos oscuros sobre la superficie clara. */
+QFrame#Card > QLabel,
+QFrame#Card QLabel,
+QFrame#Card QCheckBox,
+QFrame#HeaderBar QLabel {{
+    background: transparent;
+}}
+
 QLabel#CardTitle {{
     color: {muted};
     font-size: 11px;
